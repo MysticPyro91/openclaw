@@ -1,7 +1,13 @@
 /** Native writer facts are evidence, never serialized lifecycle authority. */
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { readRegularFile, sameFileIdentity } from "@openclaw/fs-safe/advanced";
+import {
+  assertDirectoryIdentitySync,
+  readDirectoryIdentity,
+  readRegularFile,
+  sameFileIdentity,
+} from "@openclaw/fs-safe/advanced";
 import { replaceFileAtomic } from "@openclaw/fs-safe/atomic";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { z } from "zod";
@@ -100,13 +106,41 @@ export async function publishServiceFile(params: {
   assertCurrent?: () => void;
 }): Promise<void> {
   const hooks = params.definitionTransaction;
-  const dirMode = (await fs.stat(path.dirname(params.filePath))).mode & 0o7777;
+  const directory = path.dirname(params.filePath);
+  const entry =
+    process.platform === "win32"
+      ? await fs.stat(directory, { bigint: true })
+      : await fs.lstat(directory, { bigint: true });
+  let filePath = params.filePath;
+  let dirMode: number | "preserve" = Number(entry.mode & 0o7777n);
+  let assertDirectoryCurrent: (() => void) | undefined;
+  if (process.platform !== "win32" && entry.isSymbolicLink()) {
+    // Keep service and receipt paths lexical. Stage and publish through the
+    // admitted real parent, which is also where fs-safe owns temp cleanup.
+    const realDirectory = await fs.realpath(directory);
+    const identity = await readDirectoryIdentity(realDirectory);
+    filePath = path.join(realDirectory, path.basename(filePath));
+    dirMode = "preserve";
+    assertDirectoryCurrent = () => {
+      const observed = fsSync.lstatSync(directory, { bigint: true });
+      if (
+        !observed.isSymbolicLink() ||
+        !sameFileIdentity(observed, entry) ||
+        observed.ctimeNs !== entry.ctimeNs ||
+        fsSync.realpathSync.native(directory) !== realDirectory
+      ) {
+        throw new Error("Managed service directory changed during publication.");
+      }
+      assertDirectoryIdentitySync(realDirectory, identity);
+    };
+  }
   assertGatewayServiceUpdateCurrent();
   await replaceFileAtomic({
-    filePath: params.filePath,
+    filePath,
     content: params.contents,
     mode: params.mode,
     dirMode,
+    assertBeforeMutation: assertDirectoryCurrent,
     tempPrefix: `.${path.basename(params.filePath)}.openclaw`,
     syncTempFile: true,
     syncParentDir: true,
@@ -122,11 +156,19 @@ export async function publishServiceFile(params: {
           assertGatewayServiceUpdateCurrent();
           hooks?.assertCurrent();
           params.assertCurrent?.();
+          assertDirectoryCurrent?.();
+          if (
+            assertDirectoryCurrent &&
+            fsSync.lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink()
+          ) {
+            throw new Error("Managed service artifact is a symbolic link.");
+          }
           await fs.rename(temporary, target);
         },
       },
     },
   });
+  assertDirectoryCurrent?.();
   await hooks?.fileWritten(params.filePath, params.contents);
 }
 

@@ -291,6 +291,13 @@ recovery still uses the requested recovery entry. Dry runs keep the existing
 read-only preview. Immutable activation and switches that need the in-place
 installer refuse with a next step; they never replace a launcher-owned
 installation through that other path.
+
+On Linux, first conversion supports a symlinked systemd user unit directory.
+The installed updater writes the backup receipt in the resolved directory and
+keeps the original unit path in the receipt for rollback. If the directory
+alias or its target changes during receipt publication, retry after the
+directory layout is stable. The managed unit itself must be a regular file.
+
 Explicit package versions, dist-tags, npm specs, and `--no-restart` keep their
 prepared-release behavior.
 

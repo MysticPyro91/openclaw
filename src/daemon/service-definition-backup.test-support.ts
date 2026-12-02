@@ -40,7 +40,7 @@ async function fixture(
   ancillary = false,
   originalDefinition?: Buffer,
   originalMode = 0o600,
-  exportTask: (xml: string) => string = (xml) => xml,
+  options?: { exportTask?: (xml: string) => string; aliasUnitDirectory?: boolean },
 ) {
   const root = await fs.realpath(dirs.make("service-definition-backup-"));
   const env: GatewayServiceEnv = {
@@ -75,6 +75,13 @@ async function fixture(
     });
   }
   const sourcePath = resolveSourcePath(env);
+  if (options?.aliasUnitDirectory) {
+    const unitDirectory = path.dirname(sourcePath);
+    const overlay = path.join(root, "overlay");
+    await fs.mkdir(overlay, { mode: 0o750 });
+    await fs.mkdir(path.dirname(unitDirectory), { recursive: true, mode: 0o700 });
+    await fs.symlink(overlay, unitDirectory, "dir");
+  }
   const command: GatewayServiceCommandConfig = {
     programArguments: ["/usr/bin/node", "/old/index.js", "gateway"],
     sourcePath,
@@ -101,7 +108,9 @@ async function fixture(
         : [sourcePath.replace(/\.cmd$/, ".vbs")]),
   ];
   for (const file of files) {
-    await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+    if (!options?.aliasUnitDirectory || file !== sourcePath) {
+      await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+    }
   }
   await fs.writeFile(sourcePath, original, { mode: originalMode });
   await fs.chmod(sourcePath, originalMode);
@@ -120,7 +129,11 @@ async function fixture(
   const originalTask = task;
   native.task.mockImplementation(async (args: string[]) => {
     if (args[0] === "/Query") {
-      return { code: 0, stderr: "", stdout: args.includes("/XML") ? exportTask(task) : "" };
+      return {
+        code: 0,
+        stderr: "",
+        stdout: args.includes("/XML") ? (options?.exportTask?.(task) ?? task) : "",
+      };
     }
     if (args[0] === "/Create") {
       task = (await fs.readFile(args[args.indexOf("/XML") + 1]!)).subarray(2).toString("utf16le");

@@ -23,6 +23,25 @@ import { restartSystemdService } from "./systemd-lifecycle.js";
 import { parseSystemdExecStart } from "./systemd-unit.js";
 
 describe("service definition backup receipts", () => {
+  it.skipIf(process.platform === "win32")(
+    "captures and restores a systemd definition through a directory alias",
+    async () => {
+      const f = await fixture("linux", true, undefined, undefined, { aliasUnitDirectory: true });
+      const unitDirectory = path.dirname(f.sourcePath);
+      const overlay = await fs.readlink(unitDirectory);
+      const backup = f.capture.backupPaths.find((file) => file.startsWith(`${f.sourcePath}.`))!;
+      expect(await fs.readFile(path.join(overlay, path.basename(backup)))).toEqual(f.original);
+      await f.install();
+      expect(await fs.readFile(f.sourcePath)).not.toEqual(f.original);
+      const receipt = await readRetainedReceipt(f.capture.backupPaths);
+      expect(receipt.files[0]?.sourcePath).toBe(f.sourcePath);
+      await restoreGatewayServiceDefinitionBackup({ ...f, receipt });
+      expect(await fs.readFile(f.sourcePath)).toEqual(f.original);
+      expect(await fs.readlink(unitDirectory)).toBe(overlay);
+      expect((await fs.stat(overlay)).mode & 0o777).toBe(0o750);
+    },
+  );
+
   it.each(["linux", "win32"] as const)(
     "accepts acknowledged original bytes without repeating the %s publication",
     async (platform) => {
@@ -565,7 +584,7 @@ describe("service definition backup receipts", () => {
               : "</StopIfGoingOnBatteries>\n    <Enabled>false</Enabled>",
           ),
       );
-    const f = await fixture("win32", false, undefined, undefined, exported);
+    const f = await fixture("win32", false, undefined, undefined, { exportTask: exported });
     await f.install();
     const receipt = await f.capture.finish();
     // Older updaters verify this receipt during rollback; its hash format must not change.

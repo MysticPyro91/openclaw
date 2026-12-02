@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -6,9 +7,62 @@ import {
   GatewayServiceDefinitionBackupReceiptSchema,
   matchesServiceFilePublication as matchesPublication,
   matchesServiceFileState as matchesState,
+  publishServiceFile,
 } from "./service-stage.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
+
+it.skipIf(process.platform === "win32").each(["retarget", "replace parent", "symlink leaf"])(
+  "refuses service publication if an operator changes the staged destination: %s",
+  async (change) => {
+    const root = dirs.make("openclaw-service-alias-");
+    const overlay = path.join(root, "overlay");
+    const other = path.join(root, "other");
+    const alias = path.join(root, "user");
+    const file = path.join(alias, "unit.service");
+    const movedOverlay = path.join(root, "moved");
+    const movedUnit = path.join(overlay, "old.service");
+    const otherUnit = path.join(other, "unit.service");
+    await fs.mkdir(overlay);
+    await fs.mkdir(other);
+    await fs.symlink(overlay, alias);
+    await fs.writeFile(file, "previous");
+    await fs.writeFile(otherUnit, "operator");
+
+    await expect(
+      publishServiceFile({
+        filePath: file,
+        contents: "candidate",
+        mode: 0o600,
+        beforeRename: async () => {
+          if (change === "retarget") {
+            await fs.rename(alias, path.join(root, "old-alias"));
+            await fs.symlink(other, alias);
+          } else if (change === "replace parent") {
+            await fs.rename(overlay, movedOverlay);
+            await fs.rename(other, overlay);
+          } else {
+            await fs.rename(file, movedUnit);
+            await fs.symlink(otherUnit, file);
+          }
+        },
+      }),
+    ).rejects.toThrow(
+      change === "symlink leaf" ? /artifact is a symbolic link/ : /(?:directory|identity) changed/,
+    );
+    expect(await fs.readFile(file, "utf8")).toBe("operator");
+    if (change === "retarget") {
+      expect(await fs.readdir(overlay)).toEqual(["unit.service"]);
+      expect(await fs.readFile(path.join(overlay, "unit.service"), "utf8")).toBe("previous");
+    } else if (change === "replace parent") {
+      expect(await fs.readFile(path.join(movedOverlay, "unit.service"), "utf8")).toBe("previous");
+    } else {
+      expect(await fs.readlink(file)).toBe(otherUnit);
+      expect(await fs.readFile(movedUnit, "utf8")).toBe("previous");
+    }
+  },
+);
+
 const fileState = {
   sha256: "a".repeat(64),
   mode: 0o600,
